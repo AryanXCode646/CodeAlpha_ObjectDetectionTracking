@@ -463,7 +463,7 @@ class TestSortTrackerAdditional(unittest.TestCase):
         det = [Detection(bbox=(10, 10, 60, 60), confidence=0.9, class_id=0, label="person")]
         tracker.update(det)
         # Miss for max_age=3 frames -> still present (time_since_update <= max_age)
-        for step in range(3):
+        for _ in range(3):
             tracks = tracker.update([])
             # active tracks require time_since_update==0, so we won't see it here
             # but internal _tracks list length matters
@@ -509,7 +509,7 @@ class TestSortTrackerAdditional(unittest.TestCase):
             Detection(bbox=(102, 102, 198, 198), confidence=0.35, class_id=0, label="person")
         ]
         tracker.update(low_det)
-        # The track should be updated (not expired), but not shown in active (time_since_update==0 means updated)
+        # The track should be updated (not expired) and remains active.
         self.assertEqual(len(tracker._tracks), 1)
         self.assertEqual(tracker._tracks[0].track_id, track_id)
         self.assertEqual(tracker._tracks[0].time_since_update, 0)
@@ -625,13 +625,19 @@ class TestNMSAndThresholds(unittest.TestCase):
         self.assertEqual(len(dets), 2)
 
     def test_confidence_threshold_boundary(self) -> None:
-        # Det with confidence exactly at threshold should be excluded (strict >)
-        raw = self._make_v8_raw([(320, 320, 100, 100, 0.25, 0)])
-        # With conf_threshold=0.25: 0.25 >= 0.25 is True (included)
-        dets = parse_yolov8_output(
-            raw, (640, 640), 1.0, (0.0, 0.0), conf_threshold=0.25, iou_threshold=0.5
+        # Detections with confidence >= conf_threshold are kept; < conf_threshold are filtered.
+        raw_at = self._make_v8_raw([(320, 320, 100, 100, 0.25, 0)])
+        dets_at = parse_yolov8_output(
+            raw_at, (640, 640), 1.0, (0.0, 0.0), conf_threshold=0.25, iou_threshold=0.5
         )
-        self.assertGreaterEqual(len(dets), 0)  # either 0 or 1 depending on >= vs >
+        self.assertEqual(len(dets_at), 1)
+        self.assertAlmostEqual(dets_at[0].confidence, 0.25, places=5)
+
+        raw_below = self._make_v8_raw([(320, 320, 100, 100, 0.249, 0)])
+        dets_below = parse_yolov8_output(
+            raw_below, (640, 640), 1.0, (0.0, 0.0), conf_threshold=0.25, iou_threshold=0.5
+        )
+        self.assertEqual(dets_below, [])
 
     def test_very_high_confidence_threshold_filters_all(self) -> None:
         raw = self._make_v8_raw([(320, 320, 100, 100, 0.5, 0)])

@@ -1,8 +1,8 @@
-opencv-python
-numpy
-filterpy
-onnxruntime
+opencv-python==5.1.0.95
+numpy==2.5.5
+filterpy==2.0.0
+onnxruntime==1.32.0
 ruff
 pytest
-streamlit
-scipy
+streamlit==1.67.0
+scipy==1.18.1

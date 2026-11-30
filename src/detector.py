@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,23 @@ class Detection:
     label: str
 
 
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _validate_target_size(target_size: tuple[int, int]) -> tuple[int, int]:
+    if (
+        not isinstance(target_size, (tuple, list))
+        or len(target_size) != 2
+        or not _is_positive_int(target_size[0])
+        or not _is_positive_int(target_size[1])
+    ):
+        raise ValueError(
+            f"target_size must be a (width, height) pair of positive ints, got {target_size!r}."
+        )
+    return (int(target_size[0]), int(target_size[1]))
+
+
 def letterbox_image(
     image: np.ndarray,
     target_size: tuple[int, int] = (640, 640),
@@ -28,13 +46,17 @@ def letterbox_image(
     Returns ``(padded_image, scale, (left_pad, top_pad))`` where ``left_pad`` and
     ``top_pad`` match the exact integer border offsets applied by ``copyMakeBorder``.
     """
-    if image is None or image.size == 0:
+    if image is None or image.size == 0 or image.ndim < 2:
         raise ValueError("Input image cannot be empty.")
 
     orig_h, orig_w = image.shape[:2]
-    target_w, target_h = target_size
+    if orig_h <= 0 or orig_w <= 0:
+        raise ValueError(f"Input image dimensions must be positive, got {(orig_h, orig_w)}.")
+    target_w, target_h = _validate_target_size(target_size)
     scale = min(target_w / orig_w, target_h / orig_h)
     new_w, new_h = round(orig_w * scale), round(orig_h * scale)
+    new_w = max(1, int(new_w))
+    new_h = max(1, int(new_h))
 
     resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
     pad_w = (target_w - new_w) / 2.0
@@ -64,8 +86,12 @@ def _unscale_and_clip_xyxy(
     pad: tuple[float, float],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Map letterbox xyxy coordinates back to clipped original image coordinates."""
+    if scale <= 0.0 or not math.isfinite(scale):
+        raise ValueError(f"Scale must be a positive finite number, got {scale}.")
     pad_w, pad_h = pad
     orig_h, orig_w = orig_shape
+    if orig_h <= 0 or orig_w <= 0:
+        raise ValueError(f"Original image dimensions must be positive, got {orig_shape}.")
     ox1 = np.clip((x1 - pad_w) / scale, 0.0, float(orig_w))
     oy1 = np.clip((y1 - pad_h) / scale, 0.0, float(orig_h))
     ox2 = np.clip((x2 - pad_w) / scale, 0.0, float(orig_w))
@@ -85,9 +111,47 @@ def get_static_input_size(session: Any) -> tuple[int, int] | None:
     shape = getattr(inputs[0], "shape", None)
     if isinstance(shape, (list, tuple)) and len(shape) == 4:
         h, w = shape[2], shape[3]
-        if isinstance(h, int) and isinstance(w, int) and h > 0 and w > 0:
-            return (w, h)
+        if _is_positive_int(h) and _is_positive_int(w):
+            return (int(w), int(h))
     return None
+
+
+def _run_nms(
+    boxes_xywh: np.ndarray,
+    confidences: np.ndarray,
+    class_ids: np.ndarray,
+    conf_threshold: float,
+    iou_threshold: float,
+    *,
+    class_aware_nms: bool,
+) -> list[int]:
+    """Run OpenCV NMS globally or per-class without coordinate-offset assumptions."""
+    if len(boxes_xywh) == 0:
+        return []
+
+    if not class_aware_nms:
+        indices = cv2.dnn.NMSBoxes(
+            boxes_xywh.tolist(),
+            confidences.tolist(),
+            score_threshold=0.0,
+            nms_threshold=iou_threshold,
+        )
+        return [int(i) for i in np.asarray(indices).flatten()] if len(indices) > 0 else []
+
+    kept: list[int] = []
+    for cls_id in np.unique(class_ids):
+        cls_mask = np.flatnonzero(class_ids == cls_id)
+        cls_indices = cv2.dnn.NMSBoxes(
+            boxes_xywh[cls_mask].tolist(),
+            confidences[cls_mask].tolist(),
+            score_threshold=0.0,
+            nms_threshold=iou_threshold,
+        )
+        if len(cls_indices) > 0:
+            kept.extend(int(cls_mask[int(i)]) for i in np.asarray(cls_indices).flatten())
+
+    kept.sort(key=lambda idx: float(confidences[idx]), reverse=True)
+    return kept
 
 
 def parse_yolov8_output(
@@ -100,18 +164,29 @@ def parse_yolov8_output(
     *,
     class_aware_nms: bool = True,
 ) -> list[Detection]:
-    """Decode YOLOv8 ONNX output ``(1, 84, N)`` into filtered ``Detection`` objects."""
-    if raw_output.ndim != 3 or raw_output.shape[1] < 5:
+    """Decode YOLOv8 ONNX output ``(1, 4+C, N)`` into filtered ``Detection`` objects."""
+    if raw_output.ndim != 3 or raw_output.shape[0] != 1 or raw_output.shape[1] < 5:
         raise ValueError(f"Unexpected model output shape: {raw_output.shape}")
+    if raw_output.shape[2] == 0:
+        return []
 
     preds = raw_output[0].T  # (N, 4 + num_classes)
     boxes_xywh = preds[:, :4]
     class_scores = preds[:, 4:]
 
-    class_ids = np.argmax(class_scores, axis=1)
+    # Replace non-finite class scores with -inf so argmax doesn't pick NaN silently.
+    safe_scores = np.where(np.isfinite(class_scores), class_scores, -np.inf)
+    class_ids = np.argmax(safe_scores, axis=1)
     confidences = class_scores[np.arange(len(preds)), class_ids]
 
-    keep = confidences >= conf_threshold
+    keep = (
+        np.isfinite(boxes_xywh).all(axis=1)
+        & (boxes_xywh[:, 2] > 0.0)
+        & (boxes_xywh[:, 3] > 0.0)
+        & np.isfinite(confidences)
+        & (confidences >= conf_threshold)
+        & (confidences <= 1.0)
+    )
     if not np.any(keep):
         return []
 
@@ -141,25 +216,18 @@ def parse_yolov8_output(
     confidences = confidences[valid]
     class_ids = class_ids[valid]
 
-    # Class-aware NMS offsets each class into a disjoint coordinate region.
-    if class_aware_nms:
-        max_wh = 7680.0
-        offsets = class_ids.astype(np.float64) * max_wh
-        nms_boxes = np.column_stack([x1 + offsets, y1 + offsets, w, h]).tolist()
-    else:
-        nms_boxes = np.column_stack([x1, y1, w, h]).tolist()
-
-    indices = cv2.dnn.NMSBoxes(
+    nms_boxes = np.column_stack([x1, y1, w, h])
+    kept_indices = _run_nms(
         nms_boxes,
-        confidences.tolist(),
-        score_threshold=conf_threshold,
-        nms_threshold=iou_threshold,
+        confidences,
+        class_ids,
+        conf_threshold=conf_threshold,
+        iou_threshold=iou_threshold,
+        class_aware_nms=class_aware_nms,
     )
-    if len(indices) == 0:
-        return []
 
     detections: list[Detection] = []
-    for idx in np.asarray(indices).flatten():
+    for idx in kept_indices:
         bx, by, bw, bh = float(x1[idx]), float(y1[idx]), float(w[idx]), float(h[idx])
         cls_id = int(class_ids[idx])
         detections.append(
@@ -181,12 +249,21 @@ def parse_yolo26_output(
     conf_threshold: float = 0.25,
 ) -> list[Detection]:
     """Decode end-to-end NMS-free YOLO26 ONNX output ``(1, N, 6)``."""
-    if raw_output.ndim != 3 or raw_output.shape[2] != 6:
+    if raw_output.ndim != 3 or raw_output.shape[0] != 1 or raw_output.shape[2] != 6:
         raise ValueError(f"Unexpected YOLO26 output shape: {raw_output.shape}")
+    if raw_output.shape[1] == 0:
+        return []
 
     preds = raw_output[0]
     confidences = preds[:, 4]
-    keep = confidences >= conf_threshold
+    cls_vals = preds[:, 5]
+    keep = (
+        np.isfinite(preds).all(axis=1)
+        & (confidences >= conf_threshold)
+        & (confidences <= 1.0)
+        & (cls_vals >= 0.0)
+        & (np.abs(cls_vals - np.round(cls_vals)) <= 1e-3)
+    )
     if not np.any(keep):
         return []
 
@@ -228,8 +305,10 @@ def parse_yolo_output(
     *,
     class_aware_nms: bool = True,
 ) -> list[Detection]:
-    """Dispatch ONNX output decoding based on tensor layout."""
-    if raw_output.ndim == 3 and raw_output.shape[2] == 6:
+    """Dispatch ONNX output decoding based on supported tensor layouts."""
+    if raw_output.ndim != 3 or raw_output.shape[0] != 1:
+        raise ValueError(f"Unsupported model output shape: {raw_output.shape}")
+    if raw_output.shape[2] == 6:
         return parse_yolo26_output(
             raw_output,
             orig_shape=orig_shape,
@@ -237,15 +316,17 @@ def parse_yolo_output(
             pad=pad,
             conf_threshold=conf_threshold,
         )
-    return parse_yolov8_output(
-        raw_output,
-        orig_shape=orig_shape,
-        scale=scale,
-        pad=pad,
-        conf_threshold=conf_threshold,
-        iou_threshold=iou_threshold,
-        class_aware_nms=class_aware_nms,
-    )
+    if raw_output.shape[1] >= 5:
+        return parse_yolov8_output(
+            raw_output,
+            orig_shape=orig_shape,
+            scale=scale,
+            pad=pad,
+            conf_threshold=conf_threshold,
+            iou_threshold=iou_threshold,
+            class_aware_nms=class_aware_nms,
+        )
+    raise ValueError(f"Unsupported model output shape: {raw_output.shape}")
 
 
 class YOLOv8OnnxDetector:
@@ -262,20 +343,27 @@ class YOLOv8OnnxDetector:
         class_aware_nms: bool = True,
         intra_op_num_threads: int | None = None,
     ) -> None:
-        if not 0.0 < conf_threshold <= 1.0:
+        if not math.isfinite(conf_threshold) or not 0.0 < conf_threshold <= 1.0:
             raise ValueError("Confidence threshold must be in (0.0, 1.0].")
-        if not 0.0 < iou_threshold <= 1.0:
+        if not math.isfinite(iou_threshold) or not 0.0 < iou_threshold <= 1.0:
             raise ValueError("IoU threshold must be in (0.0, 1.0].")
+        validated_size = _validate_target_size(input_size)
+        if intra_op_num_threads is not None and not _is_positive_int(intra_op_num_threads):
+            raise ValueError(
+                "intra_op_num_threads must be a positive integer or None, "
+                f"got {intra_op_num_threads!r}."
+            )
+
         self.model_path = Path(model_path)
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
-        self.input_size = input_size
+        self.input_size = validated_size
         self.class_aware_nms = class_aware_nms
 
         if session is not None:
             self._session = session
         else:
-            if not self.model_path.exists():
+            if not self.model_path.is_file():
                 raise FileNotFoundError(
                     f"ONNX model not found at {self.model_path}. "
                     "See README.md for model download instructions."
@@ -284,12 +372,26 @@ class YOLOv8OnnxDetector:
             sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             if intra_op_num_threads is not None:
                 sess_options.intra_op_num_threads = intra_op_num_threads
-            self._session = ort.InferenceSession(
-                str(self.model_path),
-                sess_options=sess_options,
-                providers=["CPUExecutionProvider"],
+            try:
+                self._session = ort.InferenceSession(
+                    str(self.model_path),
+                    sess_options=sess_options,
+                    providers=["CPUExecutionProvider"],
+                )
+            except Exception as exc:
+                raise ValueError(
+                    f"Failed to load ONNX model from {self.model_path}: {exc}"
+                ) from exc
+
+        inputs = self._session.get_inputs()
+        if not inputs:
+            raise ValueError(f"ONNX model {self.model_path.name} has no input tensors.")
+        if len(inputs) != 1:
+            raise ValueError(
+                f"ONNX model {self.model_path.name} must have exactly 1 input tensor, "
+                f"got {len(inputs)}."
             )
-        self._input_name = self._session.get_inputs()[0].name
+        self._input_name = inputs[0].name
         self.static_input_size = get_static_input_size(self._session)
         if self.static_input_size is not None and self.input_size != self.static_input_size:
             raise ValueError(
@@ -299,8 +401,8 @@ class YOLOv8OnnxDetector:
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         """Run object detection on a single BGR frame."""
-        if frame is None or frame.size == 0:
-            raise ValueError("Input frame cannot be empty.")
+        if frame is None or frame.size == 0 or frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError("Input frame must be a non-empty 3-channel BGR image.")
 
         padded, scale, pad = letterbox_image(frame, self.input_size)
         rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
@@ -308,6 +410,15 @@ class YOLOv8OnnxDetector:
         blob /= 255.0
 
         outputs = self._session.run(None, {self._input_name: blob})
+        if not outputs:
+            raise ValueError("ONNX model returned no output tensors.")
+        if len(outputs) != 1:
+            raise ValueError(
+                "This detector supports exactly one ONNX output tensor; "
+                f"the model returned {len(outputs)}."
+            )
+        if not isinstance(outputs[0], np.ndarray):
+            raise ValueError("ONNX model output must be a NumPy array.")
         return parse_yolo_output(
             outputs[0],
             orig_shape=frame.shape[:2],

@@ -41,7 +41,7 @@
 | 0.40 | 183 | 23 | 240 | 0.888 | 0.433 | 0.582 | 0.490 | 0.394 | 0.187 |
 | 0.50 | 164 | 13 | 259 | 0.927 | 0.388 | 0.547 | 0.439 | 0.364 | 0.153 |
 
-**Selected:** conf=0.25 — best F1 (0.633), best balance of precision (0.820) and recall (0.506).
+**Selected:** conf=0.25 — selected as a balanced operating point (precision 0.820, recall 0.506), not as the highest-F1 result. At 0.20, the table reports the highest F1 (0.633), while 0.25 reports F1=0.626.
 
 ## 4. NMS IoU Threshold Calibration (YOLOv8n, conf=0.25, val split)
 
@@ -53,7 +53,7 @@
 | 0.55 | 217 | 52 | 206 | 0.627 | 0.558 |
 | 0.60 | 217 | 54 | 206 | 0.625 | 0.558 |
 
-**Selected:** iou=0.50 — highest mAP@50 (0.556) while maintaining F1 and not excessive FP growth.
+**Selected:** iou=0.50 — retained as a balanced default. The table shows 0.55 and 0.60 with the highest mAP@50 (0.558), and 0.50 has mAP@50=0.556 with F1=0.625.
 
 ## 5. ONNX Runtime Thread Optimization (YOLO26n 640, test split)
 
