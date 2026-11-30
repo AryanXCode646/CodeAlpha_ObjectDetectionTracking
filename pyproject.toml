@@ -1,7 +1,17 @@
+[project]
+name = "codealpha-object-detection-tracking"
+version = "0.1.0"
+description = "CPU-compatible YOLO ONNX object detection and SORT tracking"
+requires-python = ">=3.12,<3.13"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "-ra"
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,8 +21,14 @@ class TrackedObject:
 
 def compute_iou_matrix(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
     """Compute pairwise IoU between two (N, 4) and (M, 4) xyxy box arrays."""
+    if boxes_a.ndim != 2 or boxes_a.shape[1] != 4:
+        raise ValueError(f"boxes_a must have shape (N, 4), got {boxes_a.shape}.")
+    if boxes_b.ndim != 2 or boxes_b.shape[1] != 4:
+        raise ValueError(f"boxes_b must have shape (M, 4), got {boxes_b.shape}.")
     if len(boxes_a) == 0 or len(boxes_b) == 0:
         return np.zeros((len(boxes_a), len(boxes_b)), dtype=np.float32)
+    if not (np.isfinite(boxes_a).all() and np.isfinite(boxes_b).all()):
+        raise ValueError("Bounding boxes for IoU computation must be finite.")
 
     ax1, ay1, ax2, ay2 = np.split(boxes_a, 4, axis=1)
     bx1, by1, bx2, by2 = np.split(boxes_b, 4, axis=1)
@@ -35,11 +42,25 @@ def compute_iou_matrix(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
     inter_h = np.maximum(0.0, inter_y2 - inter_y1)
     inter_area = inter_w * inter_h
 
-    area_a = np.maximum(0.0, (ax2 - ax1) * (ay2 - ay1))
-    area_b = np.maximum(0.0, (bx2 - bx1) * (by2 - by1))
+    area_a = np.maximum(0.0, ax2 - ax1) * np.maximum(0.0, ay2 - ay1)
+    area_b = np.maximum(0.0, bx2 - bx1) * np.maximum(0.0, by2 - by1)
     union = area_a + area_b.T - inter_area
 
     return np.where(union > 0.0, inter_area / union, 0.0)
+
+
+def _validate_detection(detection: Detection) -> None:
+    if len(detection.bbox) != 4:
+        raise ValueError(f"Detection bbox must have 4 coordinates, got {detection.bbox!r}.")
+    x1, y1, x2, y2 = detection.bbox
+    if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+        raise ValueError(f"Detection bbox coordinates must be finite, got {detection.bbox!r}.")
+    if x2 < x1 or y2 < y1:
+        raise ValueError(f"Detection bbox has inverted coordinates: {detection.bbox!r}.")
+    if not math.isfinite(detection.confidence) or not 0.0 <= detection.confidence <= 1.0:
+        raise ValueError(
+            f"Detection confidence must be in [0.0, 1.0], got {detection.confidence!r}."
+        )
 
 
 def _bbox_to_z(bbox: tuple[float, float, float, float]) -> np.ndarray:
@@ -135,6 +156,18 @@ class SortTracker:
         class_aware: bool = True,
         high_conf_threshold: float | None = None,
     ) -> None:
+        if not isinstance(max_age, int) or isinstance(max_age, bool) or max_age < 0:
+            raise ValueError(f"max_age must be an integer >= 0, got {max_age!r}.")
+        if not isinstance(min_hits, int) or isinstance(min_hits, bool) or min_hits < 1:
+            raise ValueError(f"min_hits must be an integer >= 1, got {min_hits!r}.")
+        if not math.isfinite(iou_threshold) or not 0.0 < iou_threshold <= 1.0:
+            raise ValueError(f"iou_threshold must be in (0.0, 1.0], got {iou_threshold!r}.")
+        if high_conf_threshold is not None and (
+            not math.isfinite(high_conf_threshold) or not 0.0 < high_conf_threshold <= 1.0
+        ):
+            raise ValueError(
+                f"high_conf_threshold must be in (0.0, 1.0] or None, got {high_conf_threshold!r}."
+            )
         self.max_age = max_age
         self.min_hits = min_hits
         self.iou_threshold = iou_threshold
@@ -162,13 +195,16 @@ class SortTracker:
             trk_cls = np.array([self._tracks[j].class_id for j in trk_indices])[None, :]
             iou_matrix = np.where(det_cls == trk_cls, iou_matrix, 0.0)
 
-        row_ind, col_ind = linear_sum_assignment(-iou_matrix)
+        # Gate sub-threshold pairs before Hungarian optimization so low-quality
+        # pairs cannot combine to outscore a valid match.
+        gated_iou = np.where(iou_matrix >= self.iou_threshold, iou_matrix, 0.0)
+        row_ind, col_ind = linear_sum_assignment(-gated_iou)
         matches: list[tuple[int, int]] = []
         matched_dets: set[int] = set()
         matched_trks: set[int] = set()
 
         for r, c in zip(row_ind, col_ind, strict=True):
-            if iou_matrix[r, c] >= self.iou_threshold:
+            if gated_iou[r, c] >= self.iou_threshold:
                 d_idx = det_indices[int(r)]
                 t_idx = trk_indices[int(c)]
                 matches.append((d_idx, t_idx))
@@ -181,6 +217,9 @@ class SortTracker:
 
     def update(self, detections: list[Detection]) -> list[TrackedObject]:
         """Update tracker state with current frame detections and return active tracks."""
+        for det in detections:
+            _validate_detection(det)
+
         predicted_boxes = [track.predict() for track in self._tracks]
         all_trk_indices = list(range(len(self._tracks)))
 

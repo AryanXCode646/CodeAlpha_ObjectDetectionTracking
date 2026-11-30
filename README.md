@@ -11,7 +11,7 @@ Object detection identifies objects independently in every frame without knowing
 - **Multi-model detection:** YOLO26n (default), YOLOv8n (legacy), YOLOv8s (high accuracy) via `onnxruntime` (`CPUExecutionProvider`)
 - **Correct preprocessing:** Letterbox resizing with integer pad offsets, BGR→RGB conversion, [0,1] normalization
 - **Class-aware NMS:** Prevents overlapping objects of different classes from suppressing each other
-- **Automatic output layout dispatch:** Supports both YOLOv8 `(1, 84, N)` and YOLO26 end-to-end `(1, N, 6)` ONNX output formats
+- **Automatic output layout dispatch:** Supports YOLOv8-style `(1, 84, N)` and synthetic YOLO26 end-to-end `(1, N, 6)` layouts. The checked-in `yolo26n.onnx` is verified to expose `(batch, 84, anchors)` and uses the YOLOv8-style decoder path.
 - **SORT multi-object tracking:** `filterpy` Kalman filters, **Hungarian (optimal) IoU assignment** via `scipy.optimize.linear_sum_assignment`, **class-aware matching** preventing cross-class ID mutations
 - **Detection mode presets:** Balanced (~12 FPS), Accuracy (~9 FPS), High Accuracy (~3.5 FPS), Legacy
 - **Annotated output:** Bounding boxes, class labels, confidence scores, tracking IDs, FPS/object-count overlay
@@ -33,7 +33,7 @@ All metrics were measured on the COCO128 test split (64 images, 506 annotated ob
 
 ## Technologies Used
 
-- Python 3.14
+- Python 3.12 (verified); 3.13+ is not currently claimed as supported
 - OpenCV (`opencv-python`)
 - ONNX Runtime (`onnxruntime`)
 - `filterpy`, NumPy, SciPy
@@ -84,8 +84,8 @@ mv yolo26n.onnx models/
 curl -L -o models/yolov8n.onnx https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx
 
 # Optional high-accuracy model (YOLOv8s)
-yolo export model=yolov8s.pt format=onnx simplify=True
-mv yolov8s.onnx models/
+yolo export model=yolo26n.pt format=onnx dynamic=True simplify=True
+mv yolo26n.onnx models/
 ```
 
 ## Running the Application
