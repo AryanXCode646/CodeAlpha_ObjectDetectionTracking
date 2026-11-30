@@ -104,15 +104,36 @@ def _label_for_class(class_id: int) -> str:
 
 
 def get_static_input_size(session: Any) -> tuple[int, int] | None:
-    """Return ``(width, height)`` if the ONNX model has a static 4D input shape, else ``None``."""
+    """Validate the supported NCHW input contract and return static spatial size."""
     inputs = session.get_inputs()
     if not inputs:
+        raise ValueError("ONNX model has no input tensors.")
+    if len(inputs) != 1:
+        raise ValueError(f"ONNX model must have exactly 1 input tensor, got {len(inputs)}.")
+
+    input_meta = inputs[0]
+    shape = getattr(input_meta, "shape", None)
+    if not isinstance(shape, (list, tuple)):
         return None
-    shape = getattr(inputs[0], "shape", None)
-    if isinstance(shape, (list, tuple)) and len(shape) == 4:
-        h, w = shape[2], shape[3]
-        if _is_positive_int(h) and _is_positive_int(w):
-            return (int(w), int(h))
+    if len(shape) != 4:
+        raise ValueError(f"ONNX input must be a 4D NCHW tensor, got shape {shape!r}.")
+
+    batch, channels, height, width = shape
+    if isinstance(batch, int) and not isinstance(batch, bool) and batch not in (1,):
+        raise ValueError(f"ONNX input fixed batch size must be 1, got {batch!r}.")
+    if isinstance(channels, int) and not isinstance(channels, bool) and channels != 3:
+        raise ValueError(f"ONNX input channel count must be 3, got {channels!r}.")
+
+    tensor_type = getattr(input_meta, "type", None)
+    if isinstance(tensor_type, str) and tensor_type not in {"tensor(float)", "float", "FLOAT"}:
+        raise ValueError(f"ONNX input dtype must be float32/tensor(float), got {tensor_type!r}.")
+
+    for name, dimension in (("height", height), ("width", width)):
+        if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension <= 0:
+            raise ValueError(f"ONNX input {name} dimension must be positive, got {dimension!r}.")
+
+    if _is_positive_int(height) and _is_positive_int(width):
+        return (int(width), int(height))
     return None
 
 

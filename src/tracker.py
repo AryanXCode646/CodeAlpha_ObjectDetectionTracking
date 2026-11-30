@@ -46,21 +46,36 @@ def compute_iou_matrix(boxes_a: np.ndarray, boxes_b: np.ndarray) -> np.ndarray:
     area_b = np.maximum(0.0, bx2 - bx1) * np.maximum(0.0, by2 - by1)
     union = area_a + area_b.T - inter_area
 
-    return np.where(union > 0.0, inter_area / union, 0.0)
+    iou = np.zeros_like(union, dtype=np.float32)
+    np.divide(inter_area, union, out=iou, where=union > 0.0)
+    return iou
 
 
 def _validate_detection(detection: Detection) -> None:
     if len(detection.bbox) != 4:
         raise ValueError(f"Detection bbox must have 4 coordinates, got {detection.bbox!r}.")
     x1, y1, x2, y2 = detection.bbox
-    if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+    if not all(isinstance(v, (int, float, np.integer, np.floating)) for v in (x1, y1, x2, y2)):
+        raise ValueError(f"Detection bbox coordinates must be numeric, got {detection.bbox!r}.")
+    if not all(math.isfinite(float(v)) for v in (x1, y1, x2, y2)):
         raise ValueError(f"Detection bbox coordinates must be finite, got {detection.bbox!r}.")
-    if x2 < x1 or y2 < y1:
-        raise ValueError(f"Detection bbox has inverted coordinates: {detection.bbox!r}.")
-    if not math.isfinite(detection.confidence) or not 0.0 <= detection.confidence <= 1.0:
+    if x2 <= x1 or y2 <= y1:
+        raise ValueError(f"Detection bbox must have positive area, got {detection.bbox!r}.")
+    if not isinstance(detection.confidence, (int, float, np.integer, np.floating)):
+        raise ValueError(f"Detection confidence must be numeric, got {detection.confidence!r}.")
+    confidence = float(detection.confidence)
+    if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
         raise ValueError(
             f"Detection confidence must be in [0.0, 1.0], got {detection.confidence!r}."
         )
+    if not isinstance(detection.class_id, (int, np.integer)) or isinstance(
+        detection.class_id, bool
+    ):
+        raise ValueError(f"Detection class_id must be an integer, got {detection.class_id!r}.")
+    if detection.class_id < 0:
+        raise ValueError(f"Detection class_id must be non-negative, got {detection.class_id!r}.")
+    if not isinstance(detection.label, str) or not detection.label.strip():
+        raise ValueError(f"Detection label must be a non-empty string, got {detection.label!r}.")
 
 
 def _bbox_to_z(bbox: tuple[float, float, float, float]) -> np.ndarray:

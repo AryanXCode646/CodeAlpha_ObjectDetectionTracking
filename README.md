@@ -44,26 +44,33 @@ All metrics were measured on the COCO128 test split (64 images, 506 annotated ob
 
 ```text
 ObjectDetectionTracking/
+├── .github/
+│   ├── dependabot.yml
+│   └── workflows/
+│       └── ci.yml
 ├── .gitignore
+├── LICENSE
 ├── pyproject.toml
 ├── requirements.txt
+├── requirements-dev.txt
 ├── models/                  # Gitignored; place ONNX models here
-│   ├── yolo26n.onnx         # Default model (10.18 MiB)
-│   ├── yolov8n.onnx         # Legacy baseline (12.24 MiB)
-│   └── yolov8s.onnx         # High-accuracy mode (42.79 MiB)
+│   ├── yolo26n.onnx         # Default model
+│   ├── yolov8n.onnx         # Legacy baseline
+│   └── yolov8s.onnx         # High-accuracy mode
 ├── reports/
 │   ├── accuracy_baseline.md
 │   ├── accuracy_comparison.md
 │   ├── accuracy_verification.md
 │   └── object_detection_verification.md
 ├── src/
-│   ├── app.py               # Streamlit UI
-│   ├── coco_labels.py       # 80 COCO class names
-│   ├── detector.py          # YOLO ONNX inference + preprocessing
-│   ├── pipeline.py          # Video processing + CLI
-│   └── tracker.py           # SORT tracker (Hungarian + class-aware)
+│   ├── app.py
+│   ├── coco_labels.py
+│   ├── detector.py
+│   ├── pipeline.py
+│   └── tracker.py
 └── tests/
-    └── test_detection_tracking.py
+    ├── test_detection_tracking.py
+    └── test_hardening.py
 ```
 
 ## Installation & Model Download
@@ -78,79 +85,12 @@ mkdir -p models
 # Default model (YOLO26n — recommended)
 pip install ultralytics --quiet
 yolo export model=yolo26n.pt format=onnx dynamic=True simplify=True
-mv yolo26n.onnx models/
+mv yolo26n.onnx models/yolo26n.onnx
 
 # Legacy baseline (YOLOv8n)
 curl -L -o models/yolov8n.onnx https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx
 
 # Optional high-accuracy model (YOLOv8s)
-yolo export model=yolo26n.pt format=onnx dynamic=True simplify=True
-mv yolo26n.onnx models/
+yolo export model=yolov8s.pt format=onnx imgsz=640 simplify=True
+mv yolov8s.onnx models/yolov8s.onnx
 ```
-
-## Running the Application
-
-**Streamlit UI:**
-
-```bash
-./venv/bin/streamlit run src/app.py
-```
-
-**OpenCV CLI:**
-
-```bash
-# Default (YOLO26n)
-./venv/bin/python -m src.pipeline --source /path/to/video.mp4
-
-# High-accuracy mode
-./venv/bin/python -m src.pipeline --source /path/to/video.mp4 --model models/yolov8s.onnx --conf 0.25 --iou 0.50
-
-# Webcam (starts only when explicitly invoked)
-./venv/bin/python -m src.pipeline --webcam
-```
-
-## Running Tests & Lint Checks
-
-```bash
-./venv/bin/python -m pytest -q tests
-./venv/bin/ruff check .
-./venv/bin/ruff format --check .
-```
-
-## Algorithm Overview
-
-### Object Detection (YOLO → ONNX Runtime)
-
-1. **Letterbox:** Resize input while preserving aspect ratio, then pad to model input size with (114, 114, 114).
-2. **Preprocess:** BGR→RGB, /255.0 normalization, NCHW transpose.
-3. **Inference:** ONNX Runtime `CPUExecutionProvider` with `ORT_ENABLE_ALL` graph optimization.
-4. **Decode:** Automatically dispatch between YOLOv8 `(1, 84, N)` and YOLO26 `(1, N, 6)` output formats.
-5. **Post-process:** Class-aware NMS, unscale and clip boxes to original image coordinates.
-
-### Object Tracking (SORT + Hungarian)
-
-1. **Predict:** Kalman filter predicts each track's bounding box for the current frame.
-2. **Associate:** Compute pairwise IoU between predictions and new detections, with class-aware gating (different-class pairs get IoU=0). Solve optimal assignment with `scipy.optimize.linear_sum_assignment`.
-3. **Update/Create/Delete:** Matched tracks are updated; unmatched detections create new tracks; tracks unseen for `max_age` frames are deleted.
-
-## Hardware & Limitations
-
-- Verified on Intel Core i3-1115G4 (CPU-only, 7.5 GiB RAM).
-- **Balanced mode:** ~11.7 FPS, mAP@50=0.490 (YOLO26n 640px, 2 threads).
-- **Accuracy mode:** ~8.6 FPS, mAP@50=0.501 (YOLO26n 768px).
-- **High accuracy mode:** ~3.6 FPS, mAP@50=0.664 (YOLOv8s 640px).
-- SORT relies on motion + IoU (no appearance embeddings), so ID switches can occur during prolonged occlusion.
-- Tracking metrics (HOTA, IDF1, MOTA) are not evaluated due to the absence of ground-truth track-ID annotations.
-- Peak RSS is bounded at ~359 MiB across all configurations.
-
-## Future Improvements
-
-- Add appearance embeddings (Deep SORT / BoT-SORT) for better re-identification after occlusion.
-- Evaluate on a larger labelled dataset with ground-truth track IDs.
-- Support saving annotated output videos directly from the Streamlit UI.
-
-## Third-Party Attribution & License
-
-- YOLO26n and YOLOv8 architectures by Ultralytics (exported to ONNX), AGPL-3.0 licensed.
-- SORT tracking concept based on Bewley et al. (2016), using `filterpy`.
-- Released under the MIT License.
