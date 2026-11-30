@@ -46,3 +46,7 @@ $ ./venv/bin/streamlit run src/app.py --server.headless true --server.port 8505
 
 ## 7. Tracking Metrics Status
 **NOT VERIFIED.** No ground-truth track-ID annotations are available. The SORT improvements (Hungarian assignment, class-aware gating, max_age=15) are structural algorithm improvements whose quantitative tracking impact (HOTA, IDF1, MOTA, ID switches) cannot be measured without labelled tracking sequences.
+
+# Historical Accuracy Verification Report
+
+> **Historical snapshot:** Environment, test count, and architecture details below describe a prior verification run. The current supported environment and suite are described in `README.md` and verified by the current test configuration.

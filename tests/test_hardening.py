@@ -388,6 +388,33 @@ class TestPipelineHardening(unittest.TestCase):
         self.assertTrue(all(not path.exists() for path in created))
         mock_cap.release.assert_called_once()
 
+    def test_worker_constructor_and_lifecycle_validation(self) -> None:
+        det = MagicMock()
+        trk = SortTracker()
+
+        for bad_queue_size in (0, -1, True):
+            with self.assertRaises(ValueError):
+                VideoProcessingWorker(0, det, trk, queue_size=bad_queue_size)
+
+        worker = VideoProcessingWorker(0, det, trk)
+        worker.stop(timeout=0.0)
+        self.assertEqual(worker.state, "CREATED")
+
+        with self.assertRaises(ValueError):
+            worker.stop(timeout=-1.0)
+
+    def test_repeated_stop_calls_are_stable(self) -> None:
+        worker = VideoProcessingWorker(0, MagicMock(), SortTracker(), queue_size=1)
+        mock_thread = MagicMock()
+        mock_thread.is_alive.return_value = False
+        worker._thread = mock_thread
+        worker.state = "RUNNING"
+
+        worker.stop(timeout=0.0)
+        state_after_first = worker.state
+        worker.stop(timeout=0.0)
+        self.assertEqual(worker.state, state_after_first)
+
 
 class TestStreamlitAppHelpers(unittest.TestCase):
     APP_PATH = str(Path(__file__).resolve().parents[1] / "src" / "app.py")

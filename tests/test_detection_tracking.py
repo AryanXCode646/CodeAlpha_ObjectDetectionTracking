@@ -229,6 +229,12 @@ class TestSortTracker(unittest.TestCase):
         ids = {t.track_id for t in tracks2}
         self.assertEqual(ids, {id_a, id_b})
 
+    def test_zero_area_box_is_rejected(self) -> None:
+        tracker = SortTracker()
+        det = Detection(bbox=(50.0, 50.0, 50.0, 50.0), confidence=0.7, class_id=0, label="person")
+        with self.assertRaises(ValueError):
+            tracker.update([det])
+
 
 # ---------------------------------------------------------------------------
 # Detector class tests
@@ -420,14 +426,11 @@ class TestKalmanBoxTrack(unittest.TestCase):
         track.predict()
         self.assertEqual(track.time_since_update, 2)
 
-    def test_zero_area_box_handled_gracefully(self) -> None:
-        # Degenerate box — width and height are 0 (clamped to 1 internally)
+    def test_zero_area_box_is_rejected(self) -> None:
+        tracker = SortTracker()
         det = Detection(bbox=(50.0, 50.0, 50.0, 50.0), confidence=0.7, class_id=0, label="person")
-        track = _KalmanBoxTrack(1, det)
-        pred = track.predict()
-        self.assertEqual(len(pred), 4)
-        self.assertLessEqual(pred[0], pred[2])  # x1 <= x2
-        self.assertLessEqual(pred[1], pred[3])  # y1 <= y2
+        with self.assertRaises(ValueError):
+            tracker.update([det])
 
     def test_multiple_predict_steps_stable_state(self) -> None:
         """Track that is never updated should not diverge violently."""

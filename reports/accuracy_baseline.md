@@ -30,3 +30,7 @@
 ### Application & Pipeline (`src/app.py`, `src/pipeline.py`)
 - No model selector, input-size selector, NMS IoU threshold slider, or balanced/accuracy mode controls.
 - Webcam capture is safely user-triggered (`Start` button) and OpenCV `VideoCapture` is released in `finally`.
+
+# Historical Baseline Audit Snapshot
+
+> **Historical snapshot:** This report records an earlier baseline and may contain obsolete findings, Python 3.14 references, and architecture claims. It is retained for research provenance, not as a description of the current implementation.

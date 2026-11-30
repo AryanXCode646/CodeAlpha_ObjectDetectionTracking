@@ -1,3 +1,4 @@
+import math
 import queue
 import tempfile
 import threading
@@ -118,6 +119,13 @@ class VideoProcessingWorker:
         upload_suffix: str = ".mp4",
         queue_size: int = 2,
     ) -> None:
+        if not isinstance(queue_size, int) or isinstance(queue_size, bool) or queue_size <= 0:
+            raise ValueError("queue_size must be a positive integer.")
+        if not isinstance(max_frames, int) and max_frames is not None:
+            raise TypeError("max_frames must be an integer or None.")
+        if max_frames is not None and max_frames < 0:
+            raise ValueError("max_frames must be non-negative or None.")
+
         self.source = source
         self.detector = detector
         self.tracker = tracker
@@ -126,29 +134,53 @@ class VideoProcessingWorker:
         self.upload_suffix = upload_suffix
         self.stop_event = threading.Event()
         self.frame_queue: queue.Queue[tuple[Any, int, float]] = queue.Queue(maxsize=queue_size)
+        self.state = "CREATED"
+        self.stop_timeout: float | None = None
+        self._thread: threading.Thread | None = None
+        self._state_lock = threading.RLock()
         self.error: str | None = None
         self.finished = False
         self.frames_processed = 0
         self._temp_path: Path | None = None
-        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+        with self._state_lock:
+            if self.state != "CREATED":
+                return
+            self.state = "RUNNING"
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            thread = self._thread
+        thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("timeout must be a finite non-negative number.")
+
+        with self._state_lock:
+            if self.state in {"CREATED", "FINISHED", "FAILED"}:
+                return
+            self.state = "STOPPING"
+            self.stop_timeout = timeout
+            thread = self._thread
+
         self.stop_event.set()
         self._drain_queue()
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=timeout)
+
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
         self._drain_queue()
-        _cleanup_temp_file(self._temp_path)
-        self._temp_path = None
+
+        with self._state_lock:
+            if thread is not None and thread.is_alive():
+                self.error = (
+                    f"Stop timed out after {timeout:.2f}s; processing is still stopping. "
+                    "Temporary resources remain until the worker exits."
+                )
+                return
+            self.stop_timeout = None
 
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive() and not self.finished
+        return self.state == "RUNNING"
 
     def _drain_queue(self) -> None:
         while not self.frame_queue.empty():
@@ -195,11 +227,34 @@ class VideoProcessingWorker:
         except Exception as exc:
             self.error = str(exc)
         finally:
+            close_error: Exception | None = None
             if frame_stream is not None:
-                frame_stream.close()
-            self.finished = True
-            _cleanup_temp_file(self._temp_path)
-            self._temp_path = None
+                try:
+                    frame_stream.close()
+                except Exception as exc:
+                    close_error = exc
+
+            try:
+                _cleanup_temp_file(self._temp_path)
+            except Exception as exc:
+                if close_error is None:
+                    close_error = exc
+            finally:
+                self._temp_path = None
+                with self._state_lock:
+                    if close_error is not None:
+                        if self.error:
+                            self.error = f"{self.error}; cleanup error: {close_error}"
+                        else:
+                            self.error = f"Cleanup error: {close_error}"
+                        self.state = "FAILED"
+                    elif self.stop_event.is_set():
+                        self.state = "FINISHED"
+                    elif self.error is not None:
+                        self.state = "FAILED"
+                    else:
+                        self.state = "FINISHED"
+                    self.finished = True
 
 
 def _validate_run_inputs(
@@ -320,15 +375,24 @@ def main() -> None:
 
     if stop_clicked:
         if existing_worker is not None:
-            existing_worker.stop()
+            existing_worker.stop(timeout=2.0)
+            st.session_state.pop("last_frame", None)
+            if existing_worker.state == "STOPPING":
+                st.warning("Stop requested; processing is still shutting down.")
+                return
             st.session_state.worker = None
+        st.session_state.pop("last_frame", None)
         st.info("Processing stopped.")
         return
 
     if start_clicked:
         if existing_worker is not None:
-            existing_worker.stop()
+            if existing_worker.state in {"RUNNING", "STOPPING"}:
+                st.warning("A processing job is already active. Stop it before starting another.")
+                return
             st.session_state.worker = None
+
+        st.session_state.pop("last_frame", None)
 
         video_source, upload_bytes, upload_suffix, validation_err = _validate_run_inputs(
             source_mode, uploaded, raw_path, max_frames
@@ -373,7 +437,7 @@ def main() -> None:
 
     mode_label = st.session_state.get("active_mode_label", selected_mode.split("(")[0].strip())
 
-    @st.fragment(run_every=0.05)
+    @st.fragment(run_every=0.20)
     def _render_stream() -> None:
         active_worker: VideoProcessingWorker | None = st.session_state.get("worker")
         if active_worker is None:

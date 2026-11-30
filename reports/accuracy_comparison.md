@@ -70,7 +70,7 @@
 | Issue | Fix | Impact |
 |:---|:---|:---|
 | Letterbox `pad` returned `0.5` for 1 px offset | Now returns exact integer `left`/`top` offset | Eliminates ±0.5 px box shift |
-| Class-agnostic NMS (overlapping different-class objects suppressed) | Class-aware NMS with coordinate offsets per class | +2 TP from person-on-bicycle, person-carrying-backpack cases |
+| Class-agnostic NMS (overlapping different-class objects suppressed) | Explicit per-class NMS via `_run_nms()` | +2 TP from person-on-bicycle, person-carrying-backpack cases |
 | Greedy IoU tracker matching | Hungarian (linear_sum_assignment) with class-aware gating | Optimal assignment, prevents cross-class ID mutations |
 | `max_age=10` | `max_age=15` | Better track retention through brief occlusions |
 
@@ -94,6 +94,8 @@
 6. AGPL-3.0 licensed (same as YOLOv8n), compatible with this open-source project.
 
 **YOLOv8s** is retained as a "High Accuracy" mode offering +64% mAP@50 at the cost of 3.6 FPS.
+
+> **Historical benchmark notice:** These numbers are retained as historical measurements. The public checkout does not include a complete evaluator, ground-truth package, acquisition script, matching implementation, or exact rerun package; therefore these scores are not independently reproducible from this checkout alone.
 
 ## 9. Limitations
 
